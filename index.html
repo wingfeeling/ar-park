@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no" />
+  <meta name="theme-color" content="#ff5fa2" />
+  <title>AR 遊樂運動場</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E🎡%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&family=Noto+Sans+TC:wght@400;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+  <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }</script>
+</head>
+<body>
+  <div id="app">
+    <!-- 載入中 -->
+    <section id="screen-loading" class="screen active">
+      <div class="center"><div class="logo-bounce">🎡</div><p>載入中…</p></div>
+    </section>
+
+    <!-- 登入 -->
+    <section id="screen-login" class="screen">
+      <div class="hero">
+        <div class="tent"></div>
+        <h1 class="brand">AR<br />遊樂運動場</h1>
+        <p class="tagline">把公園廣場、操場變成岩漿迷宮！<br />閃石球、蹲滾輪、跳岩漿、躲火球 🔥</p>
+        <button id="btn-google" class="btn btn-google"><span class="g">G</span> 使用 Google 帳號登入 / 註冊</button>
+        <button id="btn-guest" class="btn btn-ghost">⚡ 免登入，馬上試玩</button>
+        <p class="note">註冊後可以保存闖關紀錄、看每週消耗的卡路里和運動建議</p>
+        <p id="login-msg" class="note"></p>
+      </div>
+    </section>
+
+    <!-- 個人資料設定 -->
+    <section id="screen-setup" class="screen">
+      <div class="card form-card">
+        <h2>🎟️ 建立你的玩家資料</h2>
+        <form id="profile-form" autocomplete="off">
+          <label>暱稱<input name="nickname" maxlength="20" required placeholder="例如：岩漿忍者" /></label>
+          <label>性別
+            <div class="seg" id="gender-seg">
+              <input type="radio" name="gender" id="g-m" value="male" /><label for="g-m">男</label>
+              <input type="radio" name="gender" id="g-f" value="female" /><label for="g-f">女</label>
+              <input type="radio" name="gender" id="g-o" value="other" checked /><label for="g-o">不透露</label>
+            </div>
+          </label>
+          <div class="row2">
+            <label>身高 (公分)<input name="heightCm" type="number" min="80" max="230" step="0.1" required inputmode="decimal" /></label>
+            <label>體重 (公斤)<input name="weightKg" type="number" min="20" max="250" step="0.1" required inputmode="decimal" /></label>
+          </div>
+          <div class="bmi-live" id="bmi-live">BMI：—</div>
+          <button class="btn btn-primary" type="submit">儲存，出發！</button>
+          <button class="btn btn-ghost" type="button" id="btn-setup-cancel">取消</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 運動場選單 -->
+    <section id="screen-menu" class="screen">
+      <header class="topbar">
+        <div class="me"><div class="avatar" id="menu-avatar">🙂</div><div><b id="menu-name">玩家</b><small id="menu-sub"></small></div></div>
+        <div class="actions"><button class="chip" id="btn-to-profile">📊 個人資料</button><button class="chip" id="btn-logout">登出</button></div>
+      </header>
+      <div class="card guest-cta guest-only hidden">
+        <div><b>🎟️ 你正在用訪客身分試玩</b><p class="muted small">註冊後就能保存闖關紀錄、看每週卡路里和專屬運動建議。試玩的紀錄會一起帶過去。</p></div>
+        <button class="btn btn-primary" data-signup>用 Google 帳號免費註冊</button>
+      </div>
+      <h2 class="section-title">選擇運動場 🎪</h2>
+      <div id="course-list" class="course-list"></div>
+      <div class="safety card">
+        <b>⚠️ 安全第一</b>
+        <ul>
+          <li>只能在<b>戶外平坦的空地</b>設立關卡，例如公園廣場、操場、空曠的草地。不要在室內、馬路、停車場、樓梯或斜坡上玩。</li>
+          <li>周圍約 15 公尺內不能有車輛、水池、障礙物或人群，並請同伴在旁看顧。</li>
+          <li>畫面上的步道和機關都是虛擬的，<b>手機看不到真實的障礙物</b>，請隨時抬頭留意四周。</li>
+          <li>目前 AR 需使用支援 WebXR 的 Android Chrome（需安裝 Google Play 服務 for AR）。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 個人資料／統計 -->
+    <section id="screen-profile" class="screen">
+      <header class="topbar"><button class="chip" id="btn-profile-back">← 回運動場</button><button class="chip" id="btn-edit-profile">✏️ 編輯資料</button></header>
+      <div class="card profile-head">
+        <div class="avatar big" id="pf-avatar">🙂</div>
+        <div><h2 id="pf-name">玩家</h2><p id="pf-meta" class="muted"></p></div>
+        <div class="bmi-badge" id="pf-bmi"><b>—</b><span>BMI</span></div>
+      </div>
+      <div class="stat-grid" id="pf-stats"></div>
+      <div class="card"><h3>🔥 每週消耗卡路里（近 8 週）</h3><div id="pf-chart"></div></div>
+      <div class="card guest-cta guest-only hidden">
+        <div><b>📈 想長期記錄運動成果？</b><p class="muted small">訪客的紀錄只存在這台裝置，清除瀏覽器資料就會不見。註冊後會保存在雲端，換手機也看得到。</p></div>
+        <button class="btn btn-primary" data-signup>用 Google 帳號免費註冊</button>
+      </div>
+      <div class="card advice"><h3>💡 運動小建議</h3><ul id="pf-advice"></ul><p class="disclaimer">以上為一般性建議，並非醫療建議；如有身體狀況或疑慮，請先諮詢醫師或專業人員。</p></div>
+      <div class="card"><h3>🕒 最近闖關紀錄</h3><div id="pf-runs" class="runs"></div></div>
+    </section>
+  </div>
+
+  <!-- 遊戲畫面（同時也是 AR 的 DOM Overlay） -->
+  <div id="game" class="hidden">
+    <div id="game-canvas"></div>
+    <div id="hit-flash"></div>
+    <div id="lava-vignette"></div>
+
+    <div id="hud" class="hidden">
+      <div class="hud-top">
+        <div id="hearts" class="hearts"></div>
+        <div id="timer" class="timer">00:00.0</div>
+      </div>
+      <div class="hud-counters"><span id="c-dist">🚶 0.0 m</span><span id="c-crouch">⬇️ 0</span><span id="c-jump">⬆️ 0</span></div>
+      <canvas id="minimap" width="150" height="150"></canvas>
+      <div id="hint" class="hint"></div>
+      <div id="toast" class="toast"></div>
+    </div>
+
+    <button id="btn-exit-game" class="exit">✕</button>
+
+    <div id="panel-safety" class="panel safety-panel hidden">
+      <h2>⚠️ 闖關前安全確認</h2>
+      <p class="small">這個運動場需要約 <b id="safety-size">10 × 10 公尺</b> 的空地。手機只看得到虛擬的岩漿和機關，<b>看不到真實的障礙物</b>，所以每次開始前請先確認：</p>
+      <ul class="safety-list">
+        <li>🏞️ <b>場地必須是戶外平地</b>：公園廣場、操場、空曠草地。<br><span>✕ 室內、馬路、停車場、樓梯、斜坡、坑洞、碎石或濕滑地面</span></li>
+        <li>🚗 <b>周圍 15 公尺內淨空</b>：沒有車輛、自行車、水池、柱子、長椅、尖銳物或人群。</li>
+        <li>👀 <b>隨時抬頭看四周</b>：不要一直盯著螢幕跑，有人或動物靠近就停下來。</li>
+        <li>🧑‍🤝‍🧑 <b>請同伴在旁看顧</b>；兒童須有大人陪同。</li>
+        <li>👟 穿運動鞋、握緊手機（建議用手機掛繩），天色暗、下雨或太熱時不要玩。</li>
+        <li>❤️ 跳躍和蹲下量力而為，覺得頭暈、喘不過氣或疼痛就立刻停止。懷孕、有心血管或關節問題，請先詢問醫師。</li>
+      </ul>
+      <div id="safety-checks" class="checks">
+        <label><input type="checkbox" /> 我現在在戶外平坦的空地（例如公園廣場、操場）</label>
+        <label><input type="checkbox" /> 我已確認周圍 15 公尺內沒有車輛、水池、障礙物和人群</label>
+        <label><input type="checkbox" /> 我會隨時留意真實環境，身體不舒服就立刻停止</label>
+      </div>
+      <button id="btn-safety-ok" class="btn btn-primary" disabled>✅ 我已確認，進入關卡</button>
+      <button id="btn-safety-back" class="btn btn-ghost small-btn">回運動場選單</button>
+    </div>
+
+    <div id="panel-error" class="panel hidden">
+      <h2>😵 遊戲中斷了</h2>
+      <p id="error-msg" class="small muted"></p>
+      <p class="small">可以重新進入關卡再試一次。如果一直發生，請關掉其他 App 或分頁，讓手機有多一點記憶體。</p>
+      <button id="btn-error-retry" class="btn btn-primary">🔄 重新進入關卡</button>
+      <button id="btn-error-menu" class="btn btn-ghost">🎪 回運動場選單</button>
+    </div>
+
+    <div id="panel-intro" class="panel">
+      <h2 id="intro-title">🌋 糖果岩漿大冒險</h2>
+      <ol class="steps">
+        <li>站在約 <b id="intro-size">10 × 10 公尺</b> 的戶外平地上（公園廣場、操場）。</li>
+        <li>按「開始掃描」，慢慢左右移動手機，讓鏡頭掃過周圍地面（約 15 公尺內）。</li>
+        <li>把彩色框放在空地上，站在入口前按「開始闖關」，走進入口就開始計時！</li>
+      </ol>
+      <p id="intro-ar-msg" class="note"></p>
+      <button id="btn-start-scan" class="btn btn-primary">📷 開始掃描環境</button>
+      <button id="btn-preview" class="btn btn-ghost">🎮 預覽模式試玩</button>
+    </div>
+
+    <div id="panel-scan" class="panel bottom hidden">
+      <b>🔍 正在掃描周圍環境…</b>
+      <p class="muted small">慢慢移動手機，讓鏡頭對著地面掃過整個區域。只有平坦的地面會被記錄。</p>
+      <div class="bar"><i id="scan-bar"></i></div>
+      <small id="scan-info"></small>
+    </div>
+
+    <div id="panel-place" class="panel bottom hidden">
+      <b>✅ 建模完成！</b>
+      <p class="muted small">把畫面中的藍色框對準空地，入口會放在中間的準星位置，運動場朝你面對的方向展開。</p>
+      <p id="place-info" class="small"></p>
+      <button id="btn-place" class="btn btn-primary">📍 放置運動場</button>
+      <button id="btn-rescan" class="btn btn-ghost small-btn">重新掃描</button>
+    </div>
+
+    <div id="panel-ready" class="panel bottom hidden">
+      <b>🎪 運動場準備好了！</b>
+      <p class="muted small">站到入口拱門前面，按下開始後走進入口就開始計時。避開岩漿，抵達終點！</p>
+      <button id="btn-go" class="btn btn-primary">🚀 開始闖關</button>
+    </div>
+
+    <div id="preview-controls" class="hidden">
+      <div id="joystick"><div id="joy-knob"></div></div>
+      <div class="pv-btns"><button id="pv-jump" class="round">跳</button><button id="pv-crouch" class="round">蹲</button></div>
+      <p class="pv-help">電腦：WASD 移動、方向鍵/Q E 轉向、拖曳畫面看四周、空白鍵跳、按住 C 蹲下</p>
+    </div>
+
+    <div id="overlay-fail" class="overlay hidden">
+      <div class="fail-box">
+        <div class="big-emoji">💔</div>
+        <h1>闖關失敗</h1>
+        <p id="fail-msg"></p>
+        <p id="fail-stats" class="muted"></p>
+        <button id="btn-fail-retry" class="btn btn-primary">🔄 再挑戰一次</button>
+        <button id="btn-fail-menu" class="btn btn-ghost">🎪 回運動場選單</button>
+      </div>
+    </div>
+
+    <div id="overlay-win" class="overlay hidden">
+      <canvas id="fx-canvas"></canvas>
+      <div class="win-title"><span>過</span><span>關</span><span>啦</span><span>！</span></div>
+      <button id="btn-to-results" class="btn btn-primary pop">🏆 查看結算</button>
+    </div>
+
+    <div id="panel-results" class="overlay hidden">
+      <div class="results card">
+        <h2>🏆 闖關結算</h2>
+        <div class="hearts small-hearts" id="res-hearts"></div>
+        <div class="res-grid" id="res-grid"></div>
+        <details class="formula"><summary>卡路里怎麼算的？</summary><div id="res-formula"></div></details>
+        <div class="guest-cta guest-only hidden"><p class="small">🎟️ 註冊帳號就能保存這次成績，追蹤每週卡路里！</p><button class="btn btn-primary" data-signup>用 Google 帳號免費註冊</button></div>
+        <button id="btn-res-retry" class="btn btn-primary">🔄 再挑戰一次</button>
+        <button id="btn-res-menu" class="btn btn-ghost">🎪 回運動場選單</button>
+        <button id="btn-res-profile" class="btn btn-ghost">📊 看個人資料</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+  <script>
+    // 若 15 秒後仍停在載入中，顯示提示，避免畫面一直卡住
+    setTimeout(function () {
+      var l = document.getElementById('screen-loading');
+      if (l && l.classList.contains('active')) l.querySelector('p').innerHTML = '載入有點久…<br><small>請確認網路連線後重新整理頁面</small>';
+    }, 15000);
+  </script>
+</body>
+</html>
