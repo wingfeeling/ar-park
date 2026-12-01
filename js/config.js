@@ -26,6 +26,13 @@ export const GAME = {
   scanTargetCells: 30,     // 掃描完成門檻：偵測到幾個 1m² 的地板格
   maxGroundDiff: 0.2,      // 運動場範圍內地面最高與最低的高度差上限（公尺），超過代表不是平地或有障礙物，不能放置
   scanMinSeconds: 3,       // 最少掃描秒數
+  scanGoodDist: 4.5,       // 量地面高度只採用離手機幾公尺內的點（太遠、手機拿太平時，AR 量到的高度誤差很大）
+  trapCountdown: 3,        // 大石球、刺刺滾輪出發前在場外倒數幾秒
+  resumeTolerance: 0.15,   // 暫停後要站回原位的容許誤差（公尺）
+  resumeCountdown: 3,      // 站回原位按「繼續」後倒數幾秒才恢復
+  autoPauseLostSeconds: 0.8, // AR 追蹤中斷超過幾秒自動暫停
+  // 跳躍判斷參數（一般不用改；偵測太嚴可以把 minPeak、minUpV 調小）
+  jump: { minPeak: 0.06, minUpV: 0.55, minDownV: 0.35, ratioMin: 0.4, ratioMax: 3.0 },
 };
 
 // 4) 訪客預設資料：訪客不用填任何資料就能直接玩，卡路里用這組數值估算

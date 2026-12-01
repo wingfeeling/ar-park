@@ -8,6 +8,7 @@ import { PALETTE } from './textures.js';
 
 const tmpV = new THREE.Vector3();
 const tmpM = new THREE.Matrix4();
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 
 export class GameEngine {
   static async arSupported() {
@@ -37,6 +38,11 @@ export class GameEngine {
 
     this.clock = new THREE.Clock();
     this.tracker = new MotionTracker();
+    this.tracker.onEvent = (type, info) => { this.emit(type, info); this.h.onMotion?.(type, info); };
+    this.rt = 0;            // 真實時間（畫面動畫用，暫停時也會走）
+    this.frozen = false;    // 暫停時遊戲時間停止
+    this.lostSince = -1;
+    this._onDeviceMotion = (e) => this.tracker.motion(performance.now() / 1000, e.accelerationIncludingGravity);
     this.mode = null; this.phase = 'idle';
     this.viewerPos = new THREE.Vector3(0, 1.6, 0);
     this.viewerQuat = new THREE.Quaternion();
@@ -52,6 +58,8 @@ export class GameEngine {
     this._bindPreviewInput();
     window.addEventListener('resize', () => this._resize());
   }
+
+  emit(type, data) { try { this.h.onSfx?.(type, data || {}); } catch (e) { console.warn(e); } }
 
   // ---------------- 輔助物件：準星、掃描點、運動場範圍框、預覽地板 ----------------
   _buildHelpers() {
@@ -81,7 +89,17 @@ export class GameEngine {
     this.courseRoot = new THREE.Group();
     this.built = buildCourseScene(this.model);
     this.courseRoot.add(this.built.root);
-    this.traps = createTraps(this.model, def.traps, this.courseRoot);
+    this.traps = createTraps(this.model, def.traps, this.courseRoot, (type, d) => this.emit(type, d));
+    // 暫停時的「站回這裡」標記：綠色圓圈＋光柱
+    const pm = new THREE.Group();
+    const tol = GAME.resumeTolerance || 0.15;
+    pm.add(new THREE.Mesh(new THREE.RingGeometry(tol, tol + 0.06, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#00e676', transparent: true, opacity: 0.95, depthWrite: false })));
+    pm.add(new THREE.Mesh(new THREE.RingGeometry(0.45, 0.5, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.7, depthWrite: false })));
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.2, 12, 1, true), new THREE.MeshBasicMaterial({ color: '#00e676', transparent: true, opacity: 0.35, depthWrite: false }));
+    beam.position.y = 1.1; pm.add(beam);
+    pm.children.forEach((m) => (m.renderOrder = 5));
+    pm.position.y = 0.04; pm.visible = false;
+    this.pauseMark = pm; this.courseRoot.add(pm);
     this.courseRoot.visible = false;
     this.scene.add(this.courseRoot);
 
@@ -125,6 +143,8 @@ export class GameEngine {
       if (wasActive) this.h.onSessionEnd?.();
     });
     this.mode = 'ar';
+    this.lostSince = -1;
+    window.addEventListener('devicemotion', this._onDeviceMotion);
     this.scene.background = null;
     this.previewEnv.visible = false;
     this.renderer.domElement.style.filter = '';
@@ -148,6 +168,9 @@ export class GameEngine {
 
   _halt() {
     this.renderer.setAnimationLoop(null);
+    window.removeEventListener('devicemotion', this._onDeviceMotion);
+    this.frozen = false;
+    if (this.pauseMark) this.pauseMark.visible = false;
     this.mode = null; this.phase = 'idle';
     if (this.courseRoot) this.courseRoot.visible = false;
     if (this.footprint) this.footprint.visible = false;
@@ -176,7 +199,8 @@ export class GameEngine {
   // ---------------- 掃描 ----------------
   _beginScan() {
     this.phase = 'scan';
-    this.scan = { cells: new Map(), floorYs: [], startT: this.time || 0, origin: null, lastDot: null, progress: 0, sim: 0 };
+    // cells：每 1m² 一格。n = 掃到幾次（算覆蓋率），ys = 近距離量到的高度（算高低差）
+    this.scan = { cells: new Map(), floorYs: [], allYs: [], goodCells: 0, startT: this.time || 0, origin: null, lastDot: null, progress: 0, sim: 0, aim: null };
     this.dots.count = 0;
     this.dots.visible = true;
     if (this.courseRoot) this.courseRoot.visible = false;
@@ -184,19 +208,21 @@ export class GameEngine {
 
   _addDot(p) {
     const s = this.scan;
-    if (s.lastDot && s.lastDot.distanceTo(p) < 0.12) return;
+    if (s.lastDot && s.lastDot.distanceTo(p) < 0.12) return false;
     if (s.lastDot) s.lastDot.copy(p); else s.lastDot = p.clone();
-    if (this.dots.count >= this.dotCap) return;
+    if (this.dots.count >= this.dotCap) return false;
     const i = this.dots.count++;
     tmpM.makeTranslation(p.x, p.y + 0.005, p.z);
     this.dots.setMatrixAt(i, tmpM);
     this.dots.setColorAt(i, this._dotColor.set(PALETTE[i % PALETTE.length]));
     this.dots.instanceMatrix.needsUpdate = true;
     if (this.dots.instanceColor) this.dots.instanceColor.needsUpdate = true;
+    return true;
   }
 
   floorY() {
-    const a = this.scan?.floorYs;
+    let a = this.scan?.floorYs;
+    if (!a || !a.length) a = this.scan?.allYs;
     if (!a || !a.length) return 0;
     const s = [...a].sort((x, y) => x - y);
     return s[Math.floor(s.length / 2)];
@@ -207,13 +233,28 @@ export class GameEngine {
     if (this.mode === 'ar') {
       if (!s.origin) s.origin = this.viewerPos.clone();
       const h = this.hit;
+      // 手機往下的角度（0° = 拿平對著前方，90° = 直直朝下）
+      const f = tmpV.set(0, 0, -1).applyQuaternion(this.viewerQuat);
+      const down = (Math.asin(Math.max(-1, Math.min(1, -f.y))) * 180) / Math.PI;
+      let dist = null;
       if (h && h.y < this.viewerPos.y - 0.4 && Math.hypot(h.x - s.origin.x, h.z - s.origin.z) <= GAME.scanRadius) {
-        s.floorYs.push(h.y); if (s.floorYs.length > 300) s.floorYs.shift();
+        dist = Math.hypot(h.x - this.viewerPos.x, h.z - this.viewerPos.z);
+        // 手機拿太平時，準星打到很遠的地面，AR 估出來的高度誤差可以到幾十公分，
+        // 所以只用近距離（預設 4.5 公尺內）的點來量高低差；遠的點只算「有掃到」。
+        const good = dist <= (GAME.scanGoodDist || 4.5);
         const key = Math.floor(h.x) + ',' + Math.floor(h.z);
-        const cell = s.cells.get(key);
-        if (cell) { cell.sum += h.y; cell.n++; } else s.cells.set(key, { sum: h.y, n: 1 });
-        this._addDot(h);
+        let cell = s.cells.get(key);
+        if (!cell) { cell = { n: 0, ys: [] }; s.cells.set(key, cell); }
+        cell.n++;
+        s.allYs.push(h.y); if (s.allYs.length > 300) s.allYs.shift();
+        if (good) {
+          if (cell.ys.length === 2) s.goodCells++;
+          cell.ys.push(h.y); if (cell.ys.length > 41) cell.ys.shift();
+          s.floorYs.push(h.y); if (s.floorYs.length > 300) s.floorYs.shift();
+        }
+        if (this._addDot(h)) this.emit('scanDot');
       }
+      s.aim = { down, dist, aimed: !!h };
     } else {
       // 預覽模式：模擬掃描
       s.sim += 1;
@@ -222,8 +263,8 @@ export class GameEngine {
         const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * rad;
         const p = new THREE.Vector3(Math.sin(a) * d, 0, 1 - Math.cos(a) * d - 3);
         const key = Math.floor(p.x) + ',' + Math.floor(p.z);
-        if (!s.cells.has(key)) s.cells.set(key, { sum: 0, n: 1 });
-        s.lastDot = null; this._addDot(p);
+        if (!s.cells.has(key)) { s.cells.set(key, { n: 3, ys: [0, 0, 0] }); s.goodCells++; }
+        s.lastDot = null; if (this._addDot(p) && k === 0 && s.sim % 4 === 0) this.emit('scanDot');
       }
     }
   }
@@ -231,15 +272,17 @@ export class GameEngine {
   _updateScan(t) {
     this._scanAccumulate(t);
     const s = this.scan;
-    const cellProg = s.cells.size / GAME.scanTargetCells;
+    // 進度只算「近距離量過高度」的格子，鼓勵玩家把手機往下對著附近地面掃
+    const cellProg = s.goodCells / GAME.scanTargetCells;
     const timeOk = t - s.startT >= GAME.scanMinSeconds;
     s.progress = Math.min(1, cellProg);
     if (t - this.lastUiT > 0.2 || s.progress >= 1) {
       this.lastUiT = t;
-      this.h.onScanProgress?.(timeOk ? s.progress : Math.min(s.progress, 0.95), { cells: s.cells.size });
+      this.h.onScanProgress?.(timeOk ? s.progress : Math.min(s.progress, 0.95), { cells: s.goodCells, aim: this.mode === 'ar' ? s.aim : null });
     }
     if (s.progress >= 1 && timeOk) {
       this.phase = 'place';
+      this.emit('scanDone');
       this.h.onScanDone?.();
     }
   }
@@ -247,7 +290,7 @@ export class GameEngine {
   // ---------------- 放置運動場 ----------------
   _updatePlace() {
     if (this.mode === 'ar') this._scanAccumulate(0);
-    let valid = false, coverage = 1, slope = 0;
+    let valid = false, coverage = 1, slope = 0, measured = 0;
     const fp = this.footprint;
     if (this.mode === 'ar') {
       if (this.hit) {
@@ -258,16 +301,27 @@ export class GameEngine {
         fp.visible = true;
         // 檢查運動場範圍內的地板有多少被掃描到
         fp.updateMatrixWorld();
-        let n = 0, hitN = 0, lo = Infinity, hi = -Infinity;
+        let n = 0, hitN = 0;
+        const hs = [];
+        const seen = new Set();
         for (let r = 0; r < this.model.rows; r++) for (let c = 0; c < this.model.cols; c++) {
           const p = this.model.toLocal(c, r);
           tmpV.set(p.x, 0, p.z).applyMatrix4(fp.matrixWorld);
           n++;
-          const cell = this.scan.cells.get(Math.floor(tmpV.x) + ',' + Math.floor(tmpV.z));
-          if (cell) { hitN++; const y = cell.sum / cell.n; lo = Math.min(lo, y); hi = Math.max(hi, y); }
+          const key = Math.floor(tmpV.x) + ',' + Math.floor(tmpV.z);
+          const cell = this.scan.cells.get(key);
+          if (!cell) continue;
+          hitN++;
+          // 每格用近距離樣本的中位數（至少 3 個樣本才採用），排除單次量測的離群值
+          if (cell.ys.length >= 3 && !seen.has(key)) { seen.add(key); hs.push(median(cell.ys)); }
         }
         coverage = hitN / n;
-        slope = hitN >= 2 ? hi - lo : 0; // 範圍內地面最高與最低的高度差（公尺）
+        measured = hs.length;
+        // 高低差：用第 10 與第 90 百分位數相減，不讓一兩格量錯的值決定結果
+        if (hs.length >= 5) {
+          hs.sort((a, b) => a - b);
+          slope = hs[Math.ceil(0.9 * (hs.length - 1))] - hs[Math.floor(0.1 * (hs.length - 1))];
+        } else slope = hs.length >= 2 ? Math.max(...hs) - Math.min(...hs) : 0;
         if (slope > GAME.maxGroundDiff) valid = false;
       } else fp.visible = false;
     } else {
@@ -275,7 +329,7 @@ export class GameEngine {
     }
     this.placeValid = valid;
     const now = this.time || 0;
-    if (now - this.lastUiT > 0.2) { this.lastUiT = now; this.h.onPlaceUpdate?.({ valid, coverage, slope, aimed: this.mode !== 'ar' || !!this.hit }); }
+    if (now - this.lastUiT > 0.2) { this.lastUiT = now; this.h.onPlaceUpdate?.({ valid, coverage, slope, measured, aimed: this.mode !== 'ar' || !!this.hit }); }
   }
 
   confirmPlace() {
@@ -286,6 +340,7 @@ export class GameEngine {
     this.footprint.visible = false; this.reticle.visible = false; this.dots.visible = false;
     this._resetRun();
     this.phase = 'ready';
+    this.emit('place');
     this.h.onPlaced?.();
     return true;
   }
@@ -302,6 +357,8 @@ export class GameEngine {
     this.traps.forEach((tr) => tr.reset());
     this._setGray(false);
     this.lastHint = null;
+    this.frozen = false; this.pausePos = null;
+    if (this.pauseMark) this.pauseMark.visible = false;
     this.h.onHearts?.(this.hearts, null);
   }
 
@@ -319,7 +376,71 @@ export class GameEngine {
     this.runStart = t;
     this.tracker.start();
     this.lastCell = { c: this.model.sc, r: this.model.sr };
+    this.emit('start');
     this.h.onRunStart?.();
+  }
+
+  // ---------------- 暫停 ----------------
+  // 暫停：計時和機關全部停止，記下玩家位置；要站回原位（誤差 15 公分內）才能繼續
+  pause(reason = 'user') {
+    if (this.phase === 'resuming') { this.phase = 'paused'; this.h.onPause?.(reason); return true; }
+    if (this.phase !== 'run') return false;
+    const p = this._player();
+    this.pausePos = { x: p.x, z: p.z };
+    this.pauseMark.position.set(p.x, 0.04, p.z); this.pauseMark.visible = true;
+    this.phase = 'paused'; this.frozen = true; this.lastPauseUi = -1;
+    if (this.inLava) { this.inLava = false; this.h.onLava?.(false); }
+    this.lastHint = ''; this.h.onHint?.('');
+    this.emit('pause');
+    this.h.onPause?.(reason);
+    return true;
+  }
+
+  requestResume() {
+    if (this.phase !== 'paused' || !this.pauseOk) return false;
+    this.phase = 'resuming'; this.resumeEnd = performance.now() / 1000 + (GAME.resumeCountdown || 3); this.lastCdN = 0;
+    return true;
+  }
+
+  _updatePaused(dt) {
+    const p = this._player();
+    this.lastPlayer = p;
+    const dx = this.pausePos.x - p.x, dz = this.pausePos.z - p.z;
+    const dist = Math.hypot(dx, dz);
+    const h = p.heading;
+    // 換算成玩家面對方向的「前後、左右」
+    const fwd = dx * Math.sin(h) - dz * Math.cos(h);
+    const right = dx * Math.cos(h) + dz * Math.sin(h);
+    const ok = dist <= (GAME.resumeTolerance || 0.15) && !this.trackingLost;
+    this.pauseOk = ok;
+    this.pauseMark.children[0].material.color.set(ok ? '#00e676' : '#ffd23f');
+    this.pauseMark.children[1].material.opacity = 0.4 + 0.4 * Math.abs(Math.sin(this.rt * 4));
+    let cd = 0;
+    if (this.phase === 'resuming') {
+      if (!ok) {
+        this.phase = 'paused';
+        this.emit('resumeCancel');
+        this.h.onPauseUpdate?.({ dist, fwd, right, ok, cd: 0, cancelled: true, lost: this.trackingLost });
+        return;
+      }
+      this.resumeCd = this.resumeEnd - performance.now() / 1000; // 用真實時間倒數，畫面卡頓也準
+      cd = Math.max(1, Math.ceil(this.resumeCd));
+      if (cd !== this.lastCdN) { this.lastCdN = cd; this.emit('resumeCount', { n: cd }); }
+      if (this.resumeCd <= 0) {
+        this.phase = 'run'; this.frozen = false;
+        this.pauseMark.visible = false;
+        this.tracker.resume();
+        this.invulnUntil = (this.time || 0) + 1.0; // 恢復後 1 秒保護時間
+        this.emit('resume');
+        this.h.onResume?.();
+        return;
+      }
+    }
+    if (this.rt - this.lastPauseUi > 0.12 || this.phase === 'resuming') {
+      this.lastPauseUi = this.rt;
+      this.h.onPauseUpdate?.({ dist, fwd, right, ok, cd, lost: this.trackingLost });
+    }
+    this.h.onFrame?.(p, [{ x: this.pausePos.x, z: this.pausePos.z, color: ok ? '#00e676' : '#ffd23f', ring: true }]);
   }
 
   _player() {
@@ -347,6 +468,7 @@ export class GameEngine {
     this.hearts = Math.max(0, this.hearts - 1);
     this.invulnUntil = t + GAME.invulnSeconds;
     navigator.vibrate?.(220);
+    this.emit('hit', { hearts: this.hearts });
     this.h.onHearts?.(this.hearts, msg);
     if (this.hearts <= 0) this._fail(t, msg);
   }
@@ -354,18 +476,21 @@ export class GameEngine {
   _instantDeath(t, msg) {
     this.hearts = 0;
     navigator.vibrate?.([200, 80, 400]);
+    this.emit('hit', { hearts: 0 });
     this.h.onHearts?.(0, msg);
     this._fail(t, msg);
   }
 
   _fail(t, msg) {
     this.phase = 'fail';
+    this.emit('fail');
     this._setGray(true);
     this.h.onFail?.(this._stats(t), msg);
   }
 
   _win(t) {
     this.phase = 'win';
+    this.emit('win');
     navigator.vibrate?.([80, 60, 80, 60, 200]);
     this.h.onWin?.(this._stats(t));
   }
@@ -382,7 +507,7 @@ export class GameEngine {
       }
       this.lastCell = { c: res.c, r: res.r };
     } else {
-      if (!this.inLava) { this.inLava = true; this.lavaT = 0; this.h.onLava?.(true); }
+      if (!this.inLava) { this.inLava = true; this.lavaT = 0; this.h.onLava?.(true); this.emit('lava'); }
       this.lavaT += dt;
       consider({ text: '🔥 你踩進岩漿了！快回到原本的步道上！', pri: 6 });
       if (this.lavaT >= GAME.lavaBurnSeconds) { this.lavaT = 0; this._damage(t, '在岩漿裡待太久，被燙傷了！', true); }
@@ -436,10 +561,14 @@ export class GameEngine {
 
   _frame(frame) {
     const dt = Math.min(this.clock.getDelta(), 0.1);
-    this.time = (this.time || 0) + dt; // 遊戲時間（與物理模擬一致）
+    this.rt += dt;
+    if (!this.frozen) this.time = (this.time || 0) + dt; // 遊戲時間（暫停時停止）
     const t = this.time;
     if (this.mode === 'preview') this._updatePreview(dt);
     if (this.mode === 'ar' && frame) this._processXRFrame(frame);
+    // AR 追蹤中斷太久（鏡頭被遮住、太暗、晃太快）→ 自動暫停，避免玩家在看不到正確畫面時繼續跑
+    this.trackingLost = this.mode === 'ar' && this.lostSince >= 0 && this.rt - this.lostSince > 0.3;
+    if (this.phase === 'run' && this.mode === 'ar' && this.lostSince >= 0 && this.rt - this.lostSince > (GAME.autoPauseLostSeconds || 0.8)) this.pause('lost');
 
     if (this.phase === 'scan' || this.phase === 'place') {
       if (this.mode === 'ar' && this.hit) { this.reticle.visible = true; this.reticle.position.copy(this.hit); }
@@ -447,15 +576,18 @@ export class GameEngine {
     }
     if (this.phase === 'scan') this._updateScan(t);
     else if (this.phase === 'place') this._updatePlace();
+    else if (this.phase === 'paused' || this.phase === 'resuming') this._updatePaused(dt);
     else if (this.courseRoot && this.courseRoot.visible) this._updateGame(dt, t);
 
-    if (this.built) this.built.update(t);
+    if (this.built) this.built.update(this.rt);
     this.renderer.render(this.scene, this.camera);
   }
 
   _processXRFrame(frame) {
     const ref = this.renderer.xr.getReferenceSpace();
     const vp = frame.getViewerPose(ref);
+    if (!vp || vp.emulatedPosition) { if (this.lostSince < 0) this.lostSince = this.rt; }
+    else this.lostSince = -1;
     if (vp) {
       const p = vp.transform.position, o = vp.transform.orientation;
       this.viewerPos.set(p.x, p.y, p.z); this.viewerQuat.set(o.x, o.y, o.z, o.w);

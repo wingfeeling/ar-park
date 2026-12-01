@@ -1,13 +1,22 @@
 import * as THREE from 'three';
 import { GAME } from '../config.js';
-import { marbleTexture, arrowTexture, alertTexture, glowTexture } from './textures.js';
+import { marbleTexture, arrowTexture, alertTexture, glowTexture, countdownTexture } from './textures.js';
+
+// 場外倒數牌：機關出發前顯示 3、2、1
+function makeCountSprite(root) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: countdownTexture(3), transparent: true, depthTest: false, depthWrite: false }));
+  sp.scale.set(0.6, 0.6, 1); sp.renderOrder = 10; sp.visible = false;
+  root.add(sp);
+  return sp;
+}
+function setCount(sp, n) { const tex = countdownTexture(n); if (sp.material.map !== tex) { sp.material.map = tex; sp.material.needsUpdate = true; } }
 
 const trapMat = (p) => new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.1, ...p, transparent: true, opacity: GAME.trapOpacity });
 
 // ---------- 滾動大石球：在兩線道的通道中，朝玩家所在線道滾過來，要閃到另一條線道 ----------
 class BallTrap {
-  constructor(model, def, root) {
-    this.def = def;
+  constructor(model, def, root, emit) {
+    this.def = def; this.emit = emit;
     const cs = model.cs;
     this.r = 0.4;
     this.speed = def.speed || 1.6;
@@ -16,8 +25,11 @@ class BallTrap {
     const xa = model.toLocal(def.cols[0], 0).x - cs / 2, xb = model.toLocal(def.cols[1], 0).x + cs / 2;
     this.minX = xa; this.maxX = xb;
     this.minZ = Math.min(...this.laneZ) - cs / 2; this.maxZ = Math.max(...this.laneZ) + cs / 2;
-    this.x0 = this.dir > 0 ? xa - 0.3 : xb + 0.3;
+    // 起點放在運動場外面，倒數時玩家看得到球在場外等著
+    const B = model.bounds();
+    this.x0 = this.dir > 0 ? Math.min(xa - 0.3, B.minX - 0.6) : Math.max(xb + 0.3, B.maxX + 0.6);
     this.x1 = this.dir > 0 ? xb + 0.3 : xa - 0.3;
+    this.cd = makeCountSprite(root);
 
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(this.r, 28, 20), trapMat({ map: marbleTexture() }));
     root.add(this.mesh);
@@ -35,7 +47,7 @@ class BallTrap {
     this.reset();
   }
   reset() {
-    this.state = 'idle'; this.timer = 1.5; this.mesh.visible = false; this.hitDone = false;
+    this.state = 'idle'; this.timer = 1.5; this.mesh.visible = false; this.hitDone = false; this.cd.visible = false; this.lastN = 0;
     this.arrows.forEach((a) => (a.visible = false));
   }
   inZone(p, m = 0) { return p.x > this.minX - m && p.x < this.maxX + m && p.z > this.minZ - m && p.z < this.maxZ + m; }
@@ -44,24 +56,31 @@ class BallTrap {
     let res = null;
     if (this.state === 'idle') {
       if (this.timer <= 0) {
-        if (this.inZone(p, 1.5)) {
-          this.state = 'warn'; this.timer = 1.3;
+        if (this.inZone(p, 2.5)) {
+          this.state = 'warn'; this.timer = GAME.trapCountdown || 3; this.lastN = 0;
           if (this.inZone(p) && Math.random() < 0.75) {
             let best = 0;
             this.laneZ.forEach((z, i) => { if (Math.abs(p.z - z) < Math.abs(p.z - this.laneZ[best])) best = i; });
             this.lane = best;
           } else this.lane = Math.floor(Math.random() * this.laneZ.length);
           this.arrows[this.lane].visible = true;
+          this.mesh.visible = true; this.mesh.position.set(this.x0, this.r, this.laneZ[this.lane]);
+          this.cd.visible = true; this.cd.position.set(this.x0, this.r * 2 + 0.45, this.laneZ[this.lane]);
         } else this.timer = 0.5;
       }
     } else if (this.state === 'warn') {
       const a = this.arrows[this.lane];
       a.material.opacity = 0.35 + 0.6 * Math.abs(Math.sin(t * 10));
       a.material.map.offset.x -= dt * 1.5;
-      if (this.inZone(p, 0.5)) res = { hint: '⚠️ 大石球要滾過來了！快閃到另一條線道！', pri: 3 };
+      const n = Math.max(1, Math.ceil(this.timer));
+      if (n !== this.lastN) { this.lastN = n; setCount(this.cd, n); this.emit?.('trapCount', { n, kind: 'ball' }); }
+      this.cd.position.y = this.r * 2 + 0.45 + Math.abs(Math.sin(t * 6)) * 0.08;
+      this.mesh.rotation.z = Math.sin(t * 14) * 0.08; // 在場外蠢蠢欲動
+      if (this.inZone(p, 1)) res = { hint: `⚠️ 大石球 ${n} 秒後滾出來！快閃到另一條線道！`, pri: 3 };
       if (this.timer <= 0) {
         this.state = 'roll'; this.x = this.x0; this.hitDone = false;
-        this.mesh.visible = true; a.visible = false;
+        this.mesh.visible = true; a.visible = false; this.cd.visible = false;
+        this.emit?.('ballRoll', { dur: Math.abs(this.x1 - this.x0) / this.speed });
       }
     } else if (this.state === 'roll') {
       const z = this.laneZ[this.lane];
@@ -80,21 +99,27 @@ class BallTrap {
     }
     return res;
   }
-  markers() { return this.state === 'roll' ? [{ x: this.x, z: this.laneZ[this.lane], color: '#8d6e63' }] : []; }
+  markers() {
+    if (this.state === 'roll') return [{ x: this.x, z: this.laneZ[this.lane], color: '#8d6e63' }];
+    if (this.state === 'warn') return [{ x: this.x0, z: this.laneZ[this.lane], color: '#8d6e63', ring: true }];
+    return [];
+  }
 }
 
 // ---------- 刺刺滾輪：上半身高度從前方滾過來，要蹲下躲開 ----------
 class RollerTrap {
-  constructor(model, def, root) {
-    this.def = def;
+  constructor(model, def, root, emit) {
+    this.def = def; this.emit = emit;
     const cs = model.cs;
     this.speed = def.speed || 1.0;
     this.dir = def.dir || -1;
     this.z = model.toLocal(0, def.row).z;
     const xa = model.toLocal(def.cols[0], 0).x - cs / 2, xb = model.toLocal(def.cols[1], 0).x + cs / 2;
     this.minX = xa; this.maxX = xb;
-    this.x0 = this.dir > 0 ? xa : xb;
+    const B = model.bounds();
+    this.x0 = this.dir > 0 ? Math.min(xa, B.minX - 0.5) : Math.max(xb, B.maxX + 0.5); // 起點在場外
     this.x1 = this.dir > 0 ? xb : xa;
+    this.cd = makeCountSprite(root);
     this.len = cs * 0.95;
 
     this.group = new THREE.Group();
@@ -125,7 +150,7 @@ class RollerTrap {
     root.add(this.group);
     this.reset();
   }
-  reset() { this.state = 'idle'; this.timer = 2; this.group.visible = false; this.hitDone = false; }
+  reset() { this.state = 'idle'; this.timer = 2; this.group.visible = false; this.hitDone = false; this.cd.visible = false; this.lastN = 0; }
   inRow(p, m = 0) { return Math.abs(p.z - this.z) < 0.5 + m && p.x > this.minX - m && p.x < this.maxX + m; }
   update(dt, t, p) {
     this.timer -= dt;
@@ -133,14 +158,22 @@ class RollerTrap {
     const y = (p.standEye || 1.5) - 0.02;
     if (this.state === 'idle') {
       if (this.timer <= 0) {
-        if (this.inRow(p, 1.5)) { this.state = 'warn'; this.timer = 1.0; this.x = this.x0; this.group.visible = true; }
-        else this.timer = 0.5;
+        if (this.inRow(p, 2.5)) {
+          this.state = 'warn'; this.timer = GAME.trapCountdown || 3; this.lastN = 0;
+          this.x = this.x0; this.group.visible = true; this.cd.visible = true;
+        } else this.timer = 0.5;
       }
     } else if (this.state === 'warn') {
       this.wheel.rotation.z += dt * 14;
       this.group.position.set(this.x, y, this.z);
-      if (this.inRow(p, 0.3)) res = { hint: '⚙️ 刺刺滾輪準備出發！等等要蹲下！', pri: 3 };
-      if (this.timer <= 0) { this.state = 'roll'; this.hitDone = false; }
+      const n = Math.max(1, Math.ceil(this.timer));
+      if (n !== this.lastN) { this.lastN = n; setCount(this.cd, n); this.emit?.('trapCount', { n, kind: 'roller' }); }
+      this.cd.position.set(this.x, y + 0.5 + Math.abs(Math.sin(t * 6)) * 0.08, this.z);
+      if (this.inRow(p, 1)) res = { hint: `⚙️ 刺刺滾輪 ${n} 秒後出發！準備蹲下！`, pri: 3 };
+      if (this.timer <= 0) {
+        this.state = 'roll'; this.hitDone = false; this.cd.visible = false;
+        this.emit?.('rollerRoll', { dur: Math.abs(this.x1 - this.x0) / this.speed });
+      }
     } else if (this.state === 'roll') {
       this.x += this.dir * this.speed * dt;
       this.wheel.rotation.z += (this.dir < 0 ? 1 : -1) * dt * 8;
@@ -153,7 +186,7 @@ class RollerTrap {
         res = { hit: true, msg: '被刺刺滾輪打到了！記得蹲低一點！' };
       }
       if ((this.dir > 0 && this.x >= this.x1) || (this.dir < 0 && this.x <= this.x1)) {
-        this.state = 'idle'; this.group.visible = false;
+        this.state = 'idle'; this.group.visible = false; this.cd.visible = false;
         this.timer = Math.max(1, (this.def.every || 5.5) - (this.maxX - this.minX) / this.speed);
       }
     }
@@ -178,7 +211,7 @@ class JumpGap {
       const s = dz > this.half ? 1 : dz < -this.half ? -1 : 0;
       if (s !== 0) {
         if (this.side && s !== this.side && active) {
-          const ok = p.airborne || t - p.lastTakeoff < 1.0;
+          const ok = p.airborne || t - p.lastTakeoff < 1.5;
           if (!ok) this.pending = t;
         }
         this.side = s;
@@ -186,8 +219,8 @@ class JumpGap {
       if (Math.abs(dz) < 1.4 && !p.airborne) res = { hint: '⬆️ 前面有岩漿縫，跳過去！', pri: 2 };
     } else if (Math.abs(p.x - this.x) > 1.5) this.side = null;
     if (this.pending != null) {
-      if (p.lastTakeoff >= this.pending - 1.0) this.pending = null;      // 落地後才判定成功的跳躍
-      else if (t - this.pending > 0.9) { this.pending = null; res = { hit: true, msg: '沒有跳過去，腳被岩漿燙到了！' }; }
+      if (p.lastTakeoff >= this.pending - 1.5) this.pending = null;      // 落地後才判定成功的跳躍（容許偵測延遲）
+      else if (t - this.pending > 1.3) { this.pending = null; res = { hit: true, msg: '沒有跳過去，腳被岩漿燙到了！' }; }
     }
     return res;
   }
@@ -196,8 +229,8 @@ class JumpGap {
 
 // ---------- 火球區：隨機落下火球，地上紅圈＋驚嘆號提示落點 ----------
 class FireZone {
-  constructor(model, def, root) {
-    this.def = def;
+  constructor(model, def, root, emit) {
+    this.def = def; this.emit = emit;
     this.cs = model.cs;
     this.cells = def.cells.map(([c, r]) => model.toLocal(c, r));
     this.warnDur = 1.6; this.fallDur = 0.7; this.height = 4;
@@ -250,6 +283,8 @@ class FireZone {
     Object.assign(it, { state: 'warn', t0: t, x, z });
     it.mark.position.set(x, 0.03, z); it.mark.visible = true;
     it.floatBang.position.set(x, 0.9, z); it.floatBang.visible = true;
+    it.fell = false;
+    this.emit?.('fireWarn', { near: Math.hypot(p.x - x, p.z - z) < 1 });
   }
   update(dt, t, p) {
     let res = null;
@@ -272,12 +307,14 @@ class FireZone {
         if (age > fallStart) {
           const u = Math.min(1, (age - fallStart) / this.fallDur);
           it.ball.visible = true;
+          if (!it.fell) { it.fell = true; this.emit?.('fireFall', { dist: Math.hypot(p.x - it.x, p.z - it.z) }); }
           it.ball.position.set(it.x, 0.22 + this.height * (1 - u * u), it.z);
         }
         if (age >= this.warnDur) {
           it.state = 'boom'; it.t0 = t;
           it.mark.visible = it.floatBang.visible = it.ball.visible = false;
           it.burst.visible = true; it.burst.position.set(it.x, 0.1, it.z);
+          this.emit?.('boom', { dist: Math.hypot(p.x - it.x, p.z - it.z) });
           if (Math.hypot(p.x - it.x, p.z - it.z) < 0.6 && p.eye < 2.6) res = { hit: true, msg: '被火球砸中了！' };
         }
       } else if (it.state === 'boom') {
@@ -296,12 +333,12 @@ class FireZone {
   markers() { return this.items.filter((i) => i.state === 'warn').map((i) => ({ x: i.x, z: i.z, color: '#ff1f3d', ring: true })); }
 }
 
-export function createTraps(model, defs, root) {
+export function createTraps(model, defs, root, emit) {
   return (defs || []).map((d) => {
-    if (d.type === 'ball') return new BallTrap(model, d, root);
-    if (d.type === 'roller') return new RollerTrap(model, d, root);
-    if (d.type === 'jump') return new JumpGap(model, d, root);
-    if (d.type === 'fire') return new FireZone(model, d, root);
+    if (d.type === 'ball') return new BallTrap(model, d, root, emit);
+    if (d.type === 'roller') return new RollerTrap(model, d, root, emit);
+    if (d.type === 'jump') return new JumpGap(model, d, root, emit);
+    if (d.type === 'fire') return new FireZone(model, d, root, emit);
     return null;
   }).filter(Boolean);
 }

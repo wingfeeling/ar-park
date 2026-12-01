@@ -88,3 +88,17 @@ export function glowTexture(inner = 'rgba(255,240,150,1)', outer = 'rgba(255,80,
     g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
   });
 }
+
+// 機關倒數用的數字牌（3、2、1）
+const _cd = {};
+export function countdownTexture(n) {
+  if (_cd[n]) return _cd[n];
+  const colors = { 3: '#3ee0cf', 2: '#ffd23f', 1: '#ff4f6d' };
+  _cd[n] = canvasTex(256, 256, (g) => {
+    g.fillStyle = colors[n] || '#7b8cff'; g.beginPath(); g.arc(128, 128, 112, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 14; g.strokeStyle = '#fff'; g.stroke();
+    g.fillStyle = '#fff'; g.font = '900 170px "Fredoka",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 10; g.strokeStyle = 'rgba(43,23,72,.55)'; g.strokeText(String(n), 128, 140); g.fillText(String(n), 128, 140);
+  });
+  return _cd[n];
+}

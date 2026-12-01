@@ -5,6 +5,7 @@ import { getProfile, saveProfile, addRun, listRuns } from './store.js';
 import { bmi, bmiCategory, adviceFor, computeStats, fmtTime } from './profile.js';
 import { estimateCalories } from './calories.js';
 import { celebrate } from './fx.js';
+import { audio } from './audio.js';
 
 const $ = (s) => document.querySelector(s);
 const HEART_SVG = '<svg viewBox="0 0 24 22" width="1em" height="1em"><path d="M12 21.3l-1.5-1.3C5.4 15.4 2 12.3 2 8.5 2 5.4 4.4 3 7.5 3c1.7 0 3.4.8 4.5 2.1C13.1 3.8 14.8 3 16.5 3 19.6 3 22 5.4 22 8.5c0 3.8-3.4 6.9-8.5 11.5L12 21.3z" fill="#ff2d6f" stroke="#fff" stroke-width="1.6"/></svg>';
@@ -20,6 +21,21 @@ function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
 }
+
+// ---------------- 聲音 ----------------
+// 瀏覽器規定使用者點過畫面才能出聲，所以第一次點擊時啟動音訊
+['pointerdown', 'keydown', 'touchend'].forEach((ev) => document.addEventListener(ev, () => audio.unlock(), { capture: true, passive: true }));
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button, .course .btn');
+  if (b && !b.disabled && !b.dataset.nosfx) audio.play('click');
+}, true);
+document.addEventListener('change', (e) => { if (e.target.matches('input[type=checkbox], input[type=radio]')) audio.play('tick'); }, true);
+function refreshSoundButtons() { document.querySelectorAll('.btn-sound').forEach((b) => { b.textContent = audio.modeIcon(); b.title = audio.modeLabel(); }); }
+document.querySelectorAll('.btn-sound').forEach((b) => {
+  b.dataset.nosfx = '1';
+  b.addEventListener('click', () => { audio.unlock(); audio.cycleMode(); refreshSoundButtons(); audio.play('toggle'); toast(audio.modeIcon() + ' ' + audio.modeLabel()); });
+});
+refreshSoundButtons();
 
 // ---------------- 登入 ----------------
 $('#btn-google').addEventListener('click', async () => {
@@ -39,6 +55,7 @@ $('#btn-logout').addEventListener('click', async () => { await signOut(); onUser
 
 async function onUser(user) {
   state.user = user;
+  audio.music('menu');
   if (!user) {
     show('screen-login');
     if (!firebaseReady()) {
@@ -173,10 +190,11 @@ async function renderProfile() {
 }
 
 // ---------------- 遊戲 ----------------
-const panels = ['#panel-safety', '#panel-error', '#panel-intro', '#panel-scan', '#panel-place', '#panel-ready', '#overlay-fail', '#overlay-win', '#panel-results'];
+const panels = ['#panel-pause', '#panel-safety', '#panel-error', '#panel-intro', '#panel-scan', '#panel-place', '#panel-ready', '#overlay-fail', '#overlay-win', '#panel-results'];
 function panel(id) {
   panels.forEach((p) => $(p).classList.toggle('hidden', p !== id));
-  $('#preview-controls').classList.toggle('hidden', !(state.mode === 'preview' && !id));
+  $('#preview-controls').classList.toggle('hidden', !(state.mode === 'preview' && (!id || id === '#panel-pause')));
+  $('#btn-pause').classList.toggle('hidden', id !== null || !state.running);
 }
 
 // 每次進入關卡（含再挑戰）前都要看安全注意事項，並逐項勾選確認
@@ -210,14 +228,26 @@ async function ensureEngine() {
   state.engine = new GameEngine($('#game-canvas'), $('#game'), {
     onScanProgress: (p, info) => {
       $('#scan-bar').style.width = Math.round(p * 100) + '%';
-      $('#scan-info').textContent = `已偵測平坦地面 ${info.cells} 格（${Math.round(p * 100)}%）`;
+      $('#scan-info').textContent = `已量好高度的地面 ${info.cells} 格（${Math.round(p * 100)}%）`;
+      // 手機角度提示：拿太平時準星會打到很遠的地面，高度量不準
+      const a = info.aim, el = $('#scan-aim');
+      let msg = '', cls = 'ok';
+      if (a) {
+        if (a.down < 20) { msg = `📐 手機太平了（約往下 ${Math.max(0, Math.round(a.down))}°），請往下傾斜到 30～50°，對著前方 1～4 公尺的地面`; cls = 'warn'; }
+        else if (a.dist != null && a.dist > 4.5) { msg = '📐 掃到的地面太遠，請再往下傾斜一點'; cls = 'warn'; }
+        else if (a.down > 75) { msg = '📐 手機稍微抬高一點，對著前方 1～4 公尺的地面'; cls = 'warn'; }
+        else if (!a.aimed) { msg = '🔎 還沒找到地面，慢慢左右移動手機'; cls = 'warn'; }
+        else msg = `👍 角度很好（往下約 ${Math.round(a.down)}°），慢慢轉一圈、走動掃過整個區域`;
+      }
+      el.textContent = msg; el.className = 'aim ' + cls; el.classList.toggle('hidden', !msg);
     },
     onScanDone: () => panel('#panel-place'),
-    onPlaceUpdate: ({ valid, coverage, slope, aimed }) => {
+    onPlaceUpdate: ({ valid, coverage, slope, measured, aimed }) => {
       $('#btn-place').disabled = !valid;
+      const diff = measured >= 2 ? `高低差約 ${Math.round(slope * 100)} 公分（量了 ${measured} 格）` : '';
       $('#place-info').innerHTML = !aimed ? '⚠️ 請把鏡頭對準平坦的地面'
-        : !valid ? `⛔ 這個範圍的地面高低差約 ${Math.round(slope * 100)} 公分，可能是斜坡、台階或有障礙物，不能放置。請換到平地，或轉個方向再試。`
-        : coverage >= 0.7 ? `🟢 範圍內地面已掃描 ${Math.round(coverage * 100)}%，是平地`
+        : !valid ? `⛔ 這個範圍的地面${diff}，可能是斜坡、台階或有障礙物，不能放置。請換到平地或轉個方向；如果你確定是平地，可以按「重新掃描」，手機往下傾斜 30～50° 再掃一次。`
+        : coverage >= 0.7 ? `🟢 範圍內地面已掃描 ${Math.round(coverage * 100)}%，是平地${diff ? '，' + diff : ''}`
         : `🟡 範圍內只掃描到 ${Math.round(coverage * 100)}% 的地面。沒掃到的地方系統無法確認，請親自確認整個 ${state.course.size} 的區域都是淨空平地，或繼續掃描。`;
     },
     onError: (err) => {
@@ -232,7 +262,40 @@ async function ensureEngine() {
       updateCounters({ distanceM: 0, crouches: 0, jumps: 0 });
       $('#lava-vignette').classList.remove('on');
     },
-    onRunStart: () => toast('⏱️ 開始計時！衝啊！'),
+    onRunStart: () => {
+      toast('⏱️ 開始計時！衝啊！');
+      state.running = true; $('#btn-pause').classList.remove('hidden');
+      audio.setTempo(1); audio.music('game');
+    },
+    onSfx: (type, d) => {
+      if (type === 'jump' || type === 'crouch') return; // 由 onMotion 處理
+      audio.play(type, d);
+      if (type === 'hit' && d.hearts > 0 && d.hearts <= 2) audio.setTempo(1.12); // 快沒血了，音樂加快
+    },
+    onMotion: (type, info) => {
+      const ph = state.engine?.phase;
+      if (!['ready', 'armed', 'run'].includes(ph)) return;
+      audio.play(type, info);
+      const label = type === 'jump' ? '🦘 跳躍' : '🙇 蹲下';
+      motionPop(info.counted ? `${label} +1` : `${label}偵測到了！`);
+    },
+    onPause: (reason) => {
+      state.running = false;
+      $('#pause-reason').textContent = reason === 'lost' ? '📷 鏡頭追蹤中斷，已自動暫停（可能是鏡頭被擋住、太暗或晃太快）'
+        : reason === 'hidden' ? '📱 離開了遊戲畫面，已自動暫停' : '計時和機關都停住了，先處理好狀況再繼續。';
+      $('#resume-count').classList.add('hidden');
+      $('#hint').classList.remove('show');
+      panel('#panel-pause');
+      audio.setDuck(0.25);
+    },
+    onPauseUpdate: (u) => updatePauseGuide(u),
+    onResume: () => {
+      state.running = true;
+      panel(null);
+      $('#resume-count').classList.add('hidden');
+      toast('▶️ 繼續闖關！');
+      audio.setDuck(1);
+    },
     onTick: (s) => { $('#timer').textContent = fmtTime(s.durationS); updateCounters(s); },
     onHearts: (n, msg) => {
       renderHearts($('#hearts'), n, msg ? n : -1);
@@ -244,11 +307,52 @@ async function ensureEngine() {
     onHint: (text) => { const h = $('#hint'); h.textContent = text; h.classList.toggle('show', !!text); },
     onLava: (on) => $('#lava-vignette').classList.toggle('on', on),
     onFrame: (p, markers) => drawMinimap(p, markers),
-    onFail: (stats, msg) => finishRun(false, stats, msg),
-    onWin: (stats) => finishRun(true, stats),
+    onFail: (stats, msg) => { state.running = false; $('#btn-pause').classList.add('hidden'); audio.music(null); setTimeout(() => { if (state.engine?.phase === 'fail') audio.music('menu'); }, 2600); finishRun(false, stats, msg); },
+    onWin: (stats) => {
+      state.running = false; $('#btn-pause').classList.add('hidden');
+      audio.music(null); setTimeout(() => { if (state.engine?.phase === 'win') audio.music('win'); }, 1500);
+      finishRun(true, stats);
+    },
     onSessionEnd: () => closeGame(),
   });
   return state.engine;
+}
+
+// 跳躍／蹲下偵測到時的小提示（讓玩家知道動作有被算到）
+let popTimer;
+function motionPop(text) {
+  const el = $('#motion-pop');
+  el.textContent = text; el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+  clearTimeout(popTimer); popTimer = setTimeout(() => el.classList.remove('show'), 1100);
+}
+
+// 暫停時引導玩家站回原位
+function updatePauseGuide({ dist, fwd, right, ok, cd, cancelled, lost }) {
+  const cm = (v) => Math.max(5, Math.round(Math.abs(v) * 100 / 5) * 5);
+  let txt;
+  if (lost) txt = '📷 正在重新定位…請把鏡頭對著地面慢慢移動';
+  else if (ok) txt = '✅ 位置正確，可以繼續了！';
+  else {
+    const parts = [];
+    if (Math.abs(fwd) >= 0.05) parts.push(`往${fwd > 0 ? '前' : '後'} ${cm(fwd)} 公分`);
+    if (Math.abs(right) >= 0.05) parts.push(`往${right > 0 ? '右' : '左'} ${cm(right)} 公分`);
+    txt = parts.join('、') || '再靠近一點';
+  }
+  $('#pause-guide').textContent = txt;
+  $('#pause-guide').className = 'guide ' + (ok ? 'ok' : 'no');
+  $('#pause-dist').textContent = `離原位 ${Math.round(dist * 100)} 公分（要在 ${Math.round((GAME.resumeTolerance || 0.15) * 100)} 公分內）`;
+  $('#btn-resume').disabled = !ok || cd > 0;
+  // 小雷達：中心是玩家（朝上是面對的方向），綠點是要回去的位置
+  const r = 46, scale = r / Math.max(0.6, Math.min(3, dist * 1.3));
+  const x = Math.max(-r, Math.min(r, right * scale)), y = Math.max(-r, Math.min(r, -fwd * scale));
+  $('#radar-dot').setAttribute('cx', 60 + x); $('#radar-dot').setAttribute('cy', 60 + y);
+  $('#radar-dot').setAttribute('fill', ok ? '#00e676' : '#ffb300');
+  $('#radar-tol').setAttribute('r', Math.max(3, (GAME.resumeTolerance || 0.15) * scale));
+  $('#radar-tol').setAttribute('cx', 60 + x); $('#radar-tol').setAttribute('cy', 60 + y);
+  const rc = $('#resume-count');
+  if (cd > 0) { rc.classList.remove('hidden'); if (rc.textContent !== String(cd)) { rc.textContent = cd; rc.classList.remove('pulse'); void rc.offsetWidth; rc.classList.add('pulse'); } }
+  else rc.classList.add('hidden');
+  if (cancelled) toast('⚠️ 離開原位了，請站回去再按繼續');
 }
 
 function updateCounters(s) {
@@ -282,6 +386,8 @@ function drawMinimap(p, markers) {
 async function openGame(course) {
   state.course = course;
   state.mode = null;
+  state.running = false;
+  audio.music('menu');
   $('#app').classList.add('hidden');
   $('#game').classList.remove('hidden');
   $('#hud').classList.add('hidden');
@@ -318,10 +424,22 @@ $('#btn-preview').addEventListener('click', () => {
 $('#btn-place').addEventListener('click', () => state.engine.confirmPlace());
 $('#btn-rescan').addEventListener('click', () => { panel('#panel-scan'); state.engine.rescan(); });
 $('#btn-go').addEventListener('click', () => { panel(null); state.engine.arm(); });
+// 暫停／繼續
+$('#btn-pause').addEventListener('click', () => state.engine?.pause('user'));
+$('#btn-resume').addEventListener('click', () => {
+  if (state.engine?.requestResume()) { $('#btn-resume').disabled = true; }
+  else toast('📍 請先站回原位（15 公分內）');
+});
+$('#btn-pause-quit').addEventListener('click', () => { if (confirm('要結束這次闖關、回運動場選單嗎？這次的進度不會保存。')) closeGame(); });
+// 切到別的 App、關螢幕時自動暫停
+document.addEventListener('visibilitychange', () => { if (document.hidden && state.engine?.phase === 'run') state.engine.pause('hidden'); });
 $('#btn-exit-game').addEventListener('click', () => { if (confirm('要離開運動場嗎？這次的進度不會保存。')) closeGame(); });
 
 function closeGame() {
   state.stopFx?.(); state.stopFx = null;
+  state.running = false;
+  $('#btn-pause').classList.add('hidden');
+  audio.setDuck(1); audio.setTempo(1); audio.music('menu');
   state.engine?.stop();
   $('#game').classList.add('hidden');
   $('#app').classList.remove('hidden');
@@ -380,7 +498,7 @@ function showResults() {
 }
 
 $('#btn-to-results').addEventListener('click', showResults);
-const retry = () => { state.stopFx?.(); state.stopFx = null; askSafety(() => state.engine.retry()); };
+const retry = () => { state.stopFx?.(); state.stopFx = null; audio.setTempo(1); audio.music('menu'); askSafety(() => state.engine.retry()); };
 $('#btn-fail-retry').addEventListener('click', retry);
 $('#btn-res-retry').addEventListener('click', retry);
 $('#btn-fail-menu').addEventListener('click', closeGame);
@@ -410,7 +528,22 @@ $('#btn-res-profile').addEventListener('click', () => { closeGame(); renderProfi
   ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => c.addEventListener(ev, () => state.engine?.setCrouch(false)));
 })();
 
-if (new URLSearchParams(location.search).has("debug")) window.arpark = state;
+if (new URLSearchParams(location.search).has('debug')) {
+  window.arpark = state; window.arparkAudio = audio;
+  // 除錯面板：顯示跳躍判斷的即時數值，方便實地調整
+  const d = document.createElement('pre'); d.id = 'debug'; $('#game').appendChild(d);
+  setInterval(() => {
+    const e = state.engine; if (!e || $('#game').classList.contains('hidden')) return;
+    const tr = e.tracker, lp = e.lastPlayer, c = tr.lastCheck;
+    d.textContent = [
+      `phase ${e.phase}`,
+      lp ? `眼高 ${lp.eye.toFixed(3)} 站姿 ${(tr.standEye ?? 0).toFixed(3)} 差 ${((lp.eye - (tr.standEye ?? 0)) * 100).toFixed(1)}cm` : '',
+      `速度 ${tr.vel.toFixed(2)} m/s  加速度 ${tr.accSeen ? tr.acc.g.toFixed(2) + 'g' : '無'}`,
+      `跳 ${tr.jumps} 蹲 ${tr.crouches}`,
+      c ? `上次判斷(${c.src}) ${c.why} 高${(c.peak * 100).toFixed(1)}cm T${c.T.toFixed(2)}s` + (c.ratio ? ` 比${c.ratio.toFixed(2)} 升${c.up.toFixed(2)} 降${c.down.toFixed(2)}` : '') : '',
+    ].join('\n');
+  }, 150);
+}
 
 // 啟動
 initAuth(onUser).catch((e) => {

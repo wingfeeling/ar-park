@@ -21,6 +21,7 @@
 
     <!-- 登入 -->
     <section id="screen-login" class="screen">
+      <button class="chip btn-sound corner" aria-label="聲音開關">🔊</button>
       <div class="hero">
         <div class="tent"></div>
         <h1 class="brand">AR<br />遊樂運動場</h1>
@@ -60,7 +61,7 @@
     <section id="screen-menu" class="screen">
       <header class="topbar">
         <div class="me"><div class="avatar" id="menu-avatar">🙂</div><div><b id="menu-name">玩家</b><small id="menu-sub"></small></div></div>
-        <div class="actions"><button class="chip" id="btn-to-profile">📊 個人資料</button><button class="chip" id="btn-logout">登出</button></div>
+        <div class="actions"><button class="chip btn-sound" aria-label="聲音開關">🔊</button><button class="chip" id="btn-to-profile">📊 個人資料</button><button class="chip" id="btn-logout">登出</button></div>
       </header>
       <div class="card guest-cta guest-only hidden">
         <div><b>🎟️ 你正在用訪客身分試玩</b><p class="muted small">註冊後就能保存闖關紀錄、看每週卡路里和專屬運動建議。試玩的紀錄會一起帶過去。</p></div>
@@ -111,11 +112,37 @@
       </div>
       <div class="hud-counters"><span id="c-dist">🚶 0.0 m</span><span id="c-crouch">⬇️ 0</span><span id="c-jump">⬆️ 0</span></div>
       <canvas id="minimap" width="150" height="150"></canvas>
+      <button id="btn-pause" class="pause-btn hidden" aria-label="暫停"><svg viewBox="0 0 24 24" width="26" height="26"><rect x="5" y="4" width="5" height="16" rx="1.5" fill="currentColor"/><rect x="14" y="4" width="5" height="16" rx="1.5" fill="currentColor"/></svg><span>暫停</span></button>
       <div id="hint" class="hint"></div>
       <div id="toast" class="toast"></div>
+      <div id="motion-pop" class="motion-pop"></div>
     </div>
 
     <button id="btn-exit-game" class="exit">✕</button>
+    <button class="exit sound btn-sound" aria-label="聲音開關">🔊</button>
+    <div id="resume-count" class="resume-count hidden">3</div>
+
+    <div id="panel-pause" class="panel top hidden">
+      <h2>⏸ 暫停中</h2>
+      <p id="pause-reason" class="small muted"></p>
+      <div class="pause-row">
+        <svg class="radar" viewBox="0 0 120 120" aria-hidden="true">
+          <circle cx="60" cy="60" r="56" fill="#f4edff" stroke="#d9c8ff" stroke-width="2"/>
+          <circle cx="60" cy="60" r="30" fill="none" stroke="#d9c8ff" stroke-dasharray="4 4"/>
+          <circle id="radar-tol" cx="60" cy="60" r="6" fill="rgba(0,230,118,.18)" stroke="#00c853" stroke-width="1.5"/>
+          <circle id="radar-dot" cx="60" cy="60" r="7" fill="#ffb300" stroke="#fff" stroke-width="2"/>
+          <path d="M60 50 L68 68 L60 63 L52 68 Z" fill="#7b3cff" stroke="#fff" stroke-width="1.5"/>
+        </svg>
+        <div>
+          <p class="small" style="margin:0">📍 請站回暫停時的位置</p>
+          <p id="pause-guide" class="guide">—</p>
+          <p id="pause-dist" class="small muted"></p>
+          <p class="small muted">地上的綠色光圈就是暫停時站的位置。</p>
+        </div>
+      </div>
+      <button id="btn-resume" class="btn btn-primary" disabled>▶ 站好了，繼續闖關（倒數 3 秒）</button>
+      <button id="btn-pause-quit" class="btn btn-ghost small-btn">結束這次闖關，回運動場選單</button>
+    </div>
 
     <div id="panel-safety" class="panel safety-panel hidden">
       <h2>⚠️ 闖關前安全確認</h2>
@@ -159,7 +186,8 @@
 
     <div id="panel-scan" class="panel bottom hidden">
       <b>🔍 正在掃描周圍環境…</b>
-      <p class="muted small">慢慢移動手機，讓鏡頭對著地面掃過整個區域。只有平坦的地面會被記錄。</p>
+      <p class="muted small">手機<b>往下傾斜 30～50°</b>，對著前方 1～4 公尺的地面，慢慢轉一圈、走動掃過整個區域。手機拿太平會掃到很遠的地面，高度量不準。</p>
+      <p id="scan-aim" class="aim hidden"></p>
       <div class="bar"><i id="scan-bar"></i></div>
       <small id="scan-info"></small>
     </div>
@@ -175,6 +203,7 @@
     <div id="panel-ready" class="panel bottom hidden">
       <b>🎪 運動場準備好了！</b>
       <p class="muted small">站到入口拱門前面，按下開始後走進入口就開始計時。避開岩漿，抵達終點！</p>
+      <p class="small">🦘 可以先原地跳一下、蹲一下試試看，偵測到時畫面會顯示出來。遇到狀況隨時按左邊的 <b>暫停</b> 鍵。</p>
       <button id="btn-go" class="btn btn-primary">🚀 開始闖關</button>
     </div>
 
